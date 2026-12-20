@@ -1,0 +1,8 @@
+#!/usr/bin/lua
+os.execute("true")
+local orig_getenv = os.getenv
+os.getenv = function(k)
+  if k == "ND_BASE" then return "/opt/lookout" end
+  return orig_getenv(k)
+end
+dofile("/opt/lookout/api.lua")
