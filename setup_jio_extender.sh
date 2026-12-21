@@ -10,16 +10,28 @@
 #
 set -euo pipefail
 
-bold() { printf '\033[1m%s\033[0m\n' "$*"; }
-info() { printf '\033[36m[INFO]\033[0m %s\n' "$*"; }
-warn() { printf '\033[33m[WARN]\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[31m[ERR ]\033[0m %s\n' "$*" >&2; }
+bold()    { printf '\033[1m%s\033[0m\n' "$*"; }
+hint()    { printf '  \033[2m%s\033[0m\n' "$*" >&2; }
+section() {
+    local title="[${1}] ${2}"
+    local pad_len=$(( 62 - ${#title} ))
+    local bar="──"
+    if [ "$pad_len" -gt 2 ]; then
+        bar=$(printf '%*s' "$pad_len" '' | tr ' ' '─')
+    fi
+    echo "" >&2
+    printf '\033[1;35m── %s %s\033[0m\n' "$title" "$bar" >&2
+}
+info()    { printf '\033[36m[INFO]\033[0m %s\n' "$*"; }
+warn()    { printf '\033[33m[WARN]\033[0m %s\n' "$*" >&2; }
+err()     { printf '\033[31m[ERR ]\033[0m %s\n' "$*" >&2; }
 
 prompt_default() {
     local prompt_text="$1"
     local default_val="$2"
     local input_val
-    read -r -p "${prompt_text} [${default_val}]: " input_val
+    printf '  %s \033[2m[%s]\033[0m: ' "$prompt_text" "$default_val" >&2
+    read -r input_val
     printf '%s' "${input_val:-$default_val}"
 }
 
@@ -27,7 +39,8 @@ prompt_required() {
     local prompt_text="$1"
     local val
     while true; do
-        read -r -p "${prompt_text}: " val
+        printf '  %s: ' "$prompt_text" >&2
+        read -r val
         if [ -n "$val" ]; then
             printf '%s' "$val"
             return 0
@@ -41,18 +54,21 @@ prompt_secret() {
     local min_len="$2"
     local val1 val2
     while true; do
-        read -r -s -p "${prompt_text}: " val1
-        echo "" >&2
+        printf '  %s: ' "$prompt_text" >&2
+        read -r -s val1
+        printf '\n' >&2
         if [ "${#val1}" -lt "$min_len" ]; then
             warn "Must be at least ${min_len} characters."
             continue
         fi
-        read -r -s -p "Confirm ${prompt_text}: " val2
-        echo "" >&2
+        printf '  Confirm %s: ' "$prompt_text" >&2
+        read -r -s val2
+        printf '\n' >&2
         if [ "$val1" != "$val2" ]; then
-            warn "Values do not match. Try again."
+            warn "Passwords do not match. Try again."
             continue
         fi
+        printf '  \033[32m✓\033[0m Password saved (%d chars)\n' "${#val1}" >&2
         printf '%s' "$val1"
         return 0
     done
@@ -64,10 +80,12 @@ prompt_yes_no() {
     local ans
     while true; do
         if [ "$default_ans" = "y" ]; then
-            read -r -p "${prompt_text} [Y/n]: " ans
+            printf '  %s \033[1m[Y/n]\033[0m: ' "$prompt_text" >&2
+            read -r ans
             ans="${ans:-y}"
         else
-            read -r -p "${prompt_text} [y/N]: " ans
+            printf '  %s \033[1m[y/N]\033[0m: ' "$prompt_text" >&2
+            read -r ans
             ans="${ans:-n}"
         fi
         case "$ans" in
@@ -87,6 +105,9 @@ ACTIVE_IP=""
 cleanup_ssh() {
     if [ -n "$CTRL_SOCK" ] && [ -S "$CTRL_SOCK" ]; then
         ssh -S "$CTRL_SOCK" -O exit "root@${ACTIVE_IP}" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$CTRL_SOCK" ]; then
+        rm -f "$CTRL_SOCK"
     fi
     CTRL_SOCK=""
 }
@@ -121,6 +142,7 @@ echo "  2. Plug Mac/PC Ethernet into a YELLOW LAN port on the extender (Wi-Fi OF
 echo "  3. Keep the BLUE WAN port UNPLUGGED."
 echo ""
 
+section "1/3" "Extender Connection & IP"
 TARGET_IP=$(prompt_default "Current extender SSH IP" "192.168.1.1")
 MAIN_ROUTER_IP=$(prompt_default "Main router LAN IP (e.g. 192.168.2.1 or 192.168.3.1)" "192.168.2.1")
 MAIN_PFX=$(printf '%s' "$MAIN_ROUTER_IP" | cut -d. -f1-3)
@@ -128,41 +150,43 @@ EXT_IP=$(prompt_default "Static IP for this extender" "${MAIN_PFX}.2")
 EXT_HOSTNAME=$(prompt_default "Extender hostname" "OpenWrt-Extender")
 COUNTRY_CODE=$(prompt_default "Wi-Fi Country Code (2-letter)" "IN")
 
-echo ""
-printf '\033[1;33m⚠️  IMPORTANT — CASE SENSITIVE!\033[0m\n'
-printf '\033[33m   The 5 GHz & 2.4 GHz Wi-Fi names and passwords MUST match your main\033[0m\n'
-printf '\033[33m   router EXACTLY (uppercase/lowercase, spaces, symbols). Any typo\033[0m\n'
-printf '\033[33m   will prevent the extender from connecting to your main router!\033[0m\n'
+section "2/3" "Main Router Wi-Fi Details (Case Sensitive!)"
+printf '  \033[1;33m⚠️  Must match your main router EXACTLY\033[0m \033[2m(case, spaces, symbols).\033[0m\n'
 echo ""
 
-SSID_5G=$(prompt_required "Main router 5 GHz Wi-Fi Name (exact, case-sensitive)")
+SSID_5G=$(prompt_required "Main router 5 GHz Wi-Fi Name (exact)")
 PASS_5G=$(prompt_secret "Main router 5 GHz Wi-Fi Password (exact)" 8)
-CH_5G=$(prompt_default "Main router 5 GHz Channel" "36")
+CH_5G=$(prompt_default "Main router 5 GHz Channel (must match main router)" "36")
 STA_ENC=$(prompt_default "Main router 5 GHz encryption (sae-mixed or psk2)" "sae-mixed")
 
 echo ""
-SSID_2G=$(prompt_required "Main router 2.4 GHz Wi-Fi Name (exact, case-sensitive)")
+SSID_2G=$(prompt_required "Main router 2.4 GHz Wi-Fi Name (exact)")
 PASS_2G="$PASS_5G"
 if ! prompt_yes_no "Use the same password for 2.4 GHz?" "y"; then
     PASS_2G=$(prompt_secret "Main router 2.4 GHz Wi-Fi Password (exact)" 8)
 fi
+
+echo ""
 ENC_2G="psk2"
 if prompt_yes_no "Is your main 2.4 GHz using WPA2/WPA3 Mixed? (No = standard WPA2-PSK)" "n"; then
     ENC_2G="sae-mixed"
 fi
 
+section "3/3" "Placement LED & Review"
 INSTALL_LED_BEACON="y"
-if ! prompt_yes_no "Install RGB LED Beacon (5m Placement Finder + Purple/Blue/Hourly Morse)?" "y"; then
+hint "Shows link quality via LED color (Blue = strong, Yellow = move closer, Red = disconnected)."
+if ! prompt_yes_no "Install RGB LED Beacon (5m Placement Finder + Status colors)?" "y"; then
     INSTALL_LED_BEACON="n"
 fi
 
 echo ""
-info "Summary:"
+bold "── Extender Summary ───────────────────────────────────────────"
 echo "  Main Router  : ${MAIN_ROUTER_IP}"
 echo "  Extender IP  : ${EXT_IP}"
 echo "  5 GHz Extend : ${SSID_5G} (Ch ${CH_5G}, ${STA_ENC})"
 echo "  2.4 GHz AP   : ${SSID_2G} (${ENC_2G})"
 echo "  LED Beacon   : ${INSTALL_LED_BEACON}"
+echo ""
 if ! prompt_yes_no "Proceed and configure extender now?" "y"; then
     echo "Cancelled."
     exit 0
@@ -296,9 +320,12 @@ morse_digit() {
 }
 
 get_client_count() {
-  c0=$(iw dev phy0-ap0 station dump 2>/dev/null | grep -c "^Station" || true)
-  c1=$(iw dev phy1-ap0 station dump 2>/dev/null | grep -c "^Station" || true)
-  echo $((c0 + c1))
+  total=0
+  for iface in $(iw dev 2>/dev/null | awk '$1=="Interface"{i=$2} $1=="type" && $2=="AP"{print i}'); do
+    c=$(iw dev "$iface" station dump 2>/dev/null | grep -c "^Station" || true)
+    total=$((total + c))
+  done
+  echo "$total"
 }
 
 run_hourly_show() {
@@ -318,9 +345,12 @@ run_hourly_show() {
 }
 
 apply_health_color() {
-  sig=$(iw dev phy1-sta0 link 2>/dev/null | awk "/signal:/ {print \$2; exit}")
+  sta_dev=$(iw dev 2>/dev/null | awk '$1=="Interface"{i=$2} $1=="type" && $2=="managed"{print i; exit}')
+  sig=""
+  [ -n "$sta_dev" ] && sig=$(iw dev "$sta_dev" link 2>/dev/null | awk "/signal:/ {print \$2; exit}")
   cnt=$(get_client_count)
-  up_sec=$(awk "{print int(\$1)}" /proc/uptime 2>/dev/null || echo 999)
+  read -r up_sec _ < /proc/uptime 2>/dev/null || up_sec=999
+  up_sec=${up_sec%%.*}
   if [ -z "$sig" ]; then set_rgb 1 0 0; return; fi
   if [ "$up_sec" -lt 300 ]; then
     if [ "$sig" -lt -68 ] 2>/dev/null; then set_rgb 1 1 0; msleep 300; set_rgb 0 0 0
@@ -337,7 +367,8 @@ rainbow_boot
 last_hour=""
 prev_cnt=$(get_client_count)
 while true; do
-  cur_h=$(date +%H); cur_m=$(date +%M)
+  set -- $(date '+%H %M')
+  cur_h="$1"; cur_m="$2"
   if [ "$cur_m" = "00" ] && [ "$cur_h" != "$last_hour" ]; then last_hour="$cur_h"; run_hourly_show; fi
   cur_cnt=$(get_client_count)
   if [ "$cur_cnt" -gt "$prev_cnt" ]; then

@@ -9,16 +9,29 @@
 #
 set -euo pipefail
 
-bold() { printf '\033[1m%s\033[0m\n' "$*"; }
-info() { printf '\033[36m[INFO]\033[0m %s\n' "$*"; }
-warn() { printf '\033[33m[WARN]\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[31m[ERR ]\033[0m %s\n' "$*" >&2; }
+bold()    { printf '\033[1m%s\033[0m\n' "$*"; }
+hint()    { printf '  \033[2m%s\033[0m\n' "$*" >&2; }
+section() {
+    local title="[${1}] ${2}"
+    local pad_len=$(( 62 - ${#title} ))
+    local bar="──"
+    if [ "$pad_len" -gt 2 ]; then
+        bar=$(printf '%*s' "$pad_len" '' | tr ' ' '─')
+    fi
+    echo "" >&2
+    printf '\033[1;36m── %s %s\033[0m\n' "$title" "$bar" >&2
+}
+info()    { printf '\033[36m[INFO]\033[0m %s\n' "$*"; }
+ok()      { printf '\033[32m[ OK ]\033[0m %s\n' "$*"; }
+warn()    { printf '\033[33m[WARN]\033[0m %s\n' "$*" >&2; }
+err()     { printf '\033[31m[ERR ]\033[0m %s\n' "$*" >&2; }
 
 prompt_default() {
     local prompt_text="$1"
     local default_val="$2"
     local input_val
-    read -r -p "${prompt_text} [${default_val}]: " input_val
+    printf '  %s \033[2m[%s]\033[0m: ' "$prompt_text" "$default_val" >&2
+    read -r input_val
     printf '%s' "${input_val:-$default_val}"
 }
 
@@ -27,18 +40,21 @@ prompt_secret() {
     local min_len="$2"
     local val1 val2
     while true; do
-        read -r -s -p "${prompt_text}: " val1
-        echo "" >&2
+        printf '  %s: ' "$prompt_text" >&2
+        read -r -s val1
+        printf '\n' >&2
         if [ "${#val1}" -lt "$min_len" ]; then
             warn "Must be at least ${min_len} characters."
             continue
         fi
-        read -r -s -p "Confirm ${prompt_text}: " val2
-        echo "" >&2
+        printf '  Confirm %s: ' "$prompt_text" >&2
+        read -r -s val2
+        printf '\n' >&2
         if [ "$val1" != "$val2" ]; then
-            warn "Values do not match. Try again."
+            warn "Passwords do not match. Try again."
             continue
         fi
+        printf '  \033[32m✓\033[0m Password saved (%d chars)\n' "${#val1}" >&2
         printf '%s' "$val1"
         return 0
     done
@@ -50,10 +66,12 @@ prompt_yes_no() {
     local ans
     while true; do
         if [ "$default_ans" = "y" ]; then
-            read -r -p "${prompt_text} [Y/n]: " ans
+            printf '  %s \033[1m[Y/n]\033[0m: ' "$prompt_text" >&2
+            read -r ans
             ans="${ans:-y}"
         else
-            read -r -p "${prompt_text} [y/N]: " ans
+            printf '  %s \033[1m[y/N]\033[0m: ' "$prompt_text" >&2
+            read -r ans
             ans="${ans:-n}"
         fi
         case "$ans" in
@@ -134,11 +152,12 @@ echo "  3. Turn Wi-Fi OFF on your Mac during setup so 192.168.x traffic stays on
 echo "  4. Keep the BLUE WAN port unplugged until Step 2 (avoids 192.168.1.1 ISP clash)."
 echo ""
 
+section "1/5" "Router Connection & Network"
 TARGET_IP=$(prompt_default "Current router SSH IP" "192.168.1.1")
 
 # Optional pre-check: if WAN is already plugged in, detect its subnet so we never clash
 WAN_SUBNET=""
-WAN_CHECK=$(ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no "root@${TARGET_IP}" "ip -4 -o addr show dev wan 2>/dev/null | awk '{print \$4}' | head -n1" 2>/dev/null || true)
+WAN_CHECK=$(ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@${TARGET_IP}" "ip -4 -o addr show dev wan 2>/dev/null | awk '{print \$4}' | head -n1" 2>/dev/null || true)
 if [ -n "$WAN_CHECK" ]; then
     WAN_SUBNET=$(printf '%s' "$WAN_CHECK" | cut -d. -f1-3)
     info "Detected active WAN network on ${WAN_SUBNET}.0/24 — will avoid this subnet."
@@ -154,11 +173,11 @@ for cand in "192.168.2.1" "192.168.10.1" "192.168.50.1" "192.168.3.1"; do
 done
 
 echo ""
-bold "Safe & Easy LAN IP Options:"
-echo "  • 192.168.2.1   (Standard default — safe for Excitel/Airtel/Jio/ACT)"
-echo "  • 192.168.3.1   (Clean alternate — ideal for a second home or VPN network)"
-echo "  • 192.168.10.1  (Extra safe — avoids almost all ISP ONTs & home subnets)"
-echo "  • 192.168.50.1  (Alternative clean subnet)"
+bold "  Safe & Easy LAN IP Options:"
+echo "    • 192.168.2.1   (Standard default — safe for Excitel/Airtel/Jio/ACT)"
+echo "    • 192.168.3.1   (Clean alternate — ideal for a second home or VPN network)"
+echo "    • 192.168.10.1  (Extra safe — avoids almost all ISP ONTs & home subnets)"
+echo "    • 192.168.50.1  (Alternative clean subnet)"
 NEW_LAN_IP=$(prompt_default "New LAN IP for this router" "$DEFAULT_LAN_IP")
 while true; do
     if ! validate_ipv4 "$NEW_LAN_IP"; then
@@ -175,22 +194,37 @@ while true; do
     break
 done
 
+echo ""
 HOSTNAME_VAL=$(prompt_default "Router hostname" "OpenWrt")
 TIMEZONE_ZONE=$(prompt_default "Timezone name" "Asia/Kolkata")
 TIMEZONE_POSIX=$(prompt_default "POSIX timezone string" "IST-5:30")
 COUNTRY_CODE=$(prompt_default "Wi-Fi Country Code (2-letter)" "IN")
 
-echo ""
+section "2/5" "Wi-Fi Networks (5 GHz & 2.4 GHz)"
 SSID_5G=$(prompt_default "5 GHz Wi-Fi Name (SSID)" "Home_5G")
 WIFI_PASS_5G=$(prompt_secret "5 GHz Wi-Fi Password (8-63 chars)" 8)
+
+echo ""
 SSID_2G=$(prompt_default "2.4 GHz Wi-Fi Name (SSID)" "Home_2.4G")
 WIFI_PASS_2G="$WIFI_PASS_5G"
 if ! prompt_yes_no "Use the same Wi-Fi password for 2.4 GHz?" "y"; then
     WIFI_PASS_2G=$(prompt_secret "2.4 GHz Wi-Fi Password (8-63 chars)" 8)
 fi
+
+echo ""
 WIFI_2G_ENC="psk2"
-if prompt_yes_no "Use WPA2/WPA3 Mixed on 2.4 GHz too? (No = WPA2-PSK, best for smart bulbs/IoT)" "n"; then
+hint "WPA2-PSK works with all smart bulbs, older phones & IoT devices."
+if prompt_yes_no "Use WPA2/WPA3 Mixed on 2.4 GHz too? (No = WPA2-PSK)" "n"; then
     WIFI_2G_ENC="sae-mixed"
+fi
+
+section "3/5" "Security & DHCP Settings"
+SET_ADMIN_PASS="n"
+ROOT_PASS=""
+hint "Sets a login password for the router admin page & SSH (important for shared/cafe Wi-Fi)."
+if prompt_yes_no "Set a router admin (root) password now?" "y"; then
+    SET_ADMIN_PASS="y"
+    ROOT_PASS=$(prompt_secret "Router admin password (min 8 chars)" 8)
 fi
 
 INSTALL_SSH_KEY="n"
@@ -202,63 +236,102 @@ elif [ -f "$HOME/.ssh/id_rsa.pub" ]; then
 else
     PUBKEY_PATH=""
 fi
-if [ -n "$PUBKEY_PATH" ] && prompt_yes_no "Install your Mac SSH key ($PUBKEY_PATH) on the router?" "y"; then
-    INSTALL_SSH_KEY="y"
-    PUBKEY_DATA=$(cat "$PUBKEY_PATH")
-fi
-
-ISP_HAS_IPV6="n"
-if prompt_yes_no "Does the ISP connection provide native IPv6? (Excitel is IPv4-only -> No)" "n"; then
-    ISP_HAS_IPV6="y"
+if [ -n "$PUBKEY_PATH" ]; then
+    echo ""
+    hint "Lets this Mac SSH in without typing a password (choose No if setting up for a cafe/friend)."
+    if prompt_yes_no "Install your Mac SSH key ($PUBKEY_PATH)?" "n"; then
+        INSTALL_SSH_KEY="y"
+        PUBKEY_DATA=$(cat "$PUBKEY_PATH")
+    fi
 fi
 
 echo ""
-bold "--- Optional Packages (requires WAN internet in Step 2) ---"
+CAFE_DHCP="n"
+hint "Cafe / Guest DHCP mode:"
+hint "  • Gives devices 2-hour leases instead of 12 hours (connected users still stay online)"
+hint "  • Expands pool to 200 IPs (.50-.249) so busy days never run out of Wi-Fi addresses"
+if prompt_yes_no "Use shorter 2-hour Cafe DHCP leases? (No = standard 12h home)" "n"; then
+    CAFE_DHCP="y"
+fi
+
+echo ""
+ISP_HAS_IPV6="n"
+hint "Most Indian fiber ISPs like Excitel are IPv4-only -> choose No."
+if prompt_yes_no "Does the ISP connection provide native IPv6?" "n"; then
+    ISP_HAS_IPV6="y"
+fi
+
+section "4/5" "Speed Control · SQM CAKE (Requires WAN Internet)"
 ENABLE_SQM="n"
 DOWN_KBPS="180000"
 UP_KBPS="150000"
-if prompt_yes_no "Configure SQM CAKE (fixes bufferbloat/lag spikes)?" "y"; then
+hint "Stops lag spikes during calls & gaming even while someone downloads large files."
+hint "Automatically disables Hardware Flow Offloading so 100% of traffic is shaped cleanly."
+if prompt_yes_no "Configure SQM CAKE speed control?" "y"; then
     ENABLE_SQM="y"
     PLAN_DOWN=$(prompt_default "ISP Download speed (Mbps)" "200")
     PLAN_UP=$(prompt_default "ISP Upload speed (Mbps)" "200")
     DOWN_KBPS=$(( PLAN_DOWN * 920 ))
     UP_KBPS=$(( PLAN_UP * 880 ))
-    info "SQM CAKE tuned to ~92% down (${DOWN_KBPS} kbps) / ~88% up (${UP_KBPS} kbps)."
+    info "SQM CAKE tuned to ~92% down (${DOWN_KBPS} kbps) / ~88% up (${UP_KBPS} kbps) + overhead 44."
 fi
 
+section "5/5" "Optional Add-ons (Choose No to All for Simple/Cafe Setup)"
 ENABLE_ADGUARD="n"
 ADG_USER="admin"
 ADG_PASS=""
-if prompt_yes_no "Install & configure AdGuard Home? (Note: No = simpler standard DNS)" "n"; then
+hint "AdGuard Home adds network-wide DNS ad & tracker blocking (No = standard fast DNS)."
+if prompt_yes_no "Install & configure AdGuard Home?" "n"; then
     ENABLE_ADGUARD="y"
     ADG_USER=$(prompt_default "AdGuard Home admin username" "admin")
     ADG_PASS=$(prompt_secret "AdGuard Home admin password (min 8 chars)" 8)
 fi
 
+echo ""
 INSTALL_MON="n"
-if prompt_yes_no "Install Bandwidth/Stats tools (nlbwmon, vnstat2, collectd, iperf3)?" "n"; then
+hint "Adds LuCI per-device bandwidth usage, history graphs (in RAM), and iperf3 speed server."
+if prompt_yes_no "Install Bandwidth & Stats tools (nlbwmon, vnstat2, collectd, iperf3)?" "n"; then
     INSTALL_MON="y"
 fi
 
+echo ""
 INSTALL_TAILSCALE="n"
 UPGRADE_TS_BIN="n"
-if prompt_yes_no "Install Tailscale (remote access + private Exit Node VPN)?" "n"; then
+hint "Tailscale lets you remotely manage this router or route traffic via private VPN."
+if prompt_yes_no "Install Tailscale VPN?" "n"; then
     INSTALL_TAILSCALE="y"
     if prompt_yes_no "Fetch latest official arm64 Tailscale binary (removes admin warning badge)?" "y"; then
         UPGRADE_TS_BIN="y"
     fi
 fi
 
+echo ""
 INSTALL_LOOKOUT="y"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOOKOUT_SRC="${SCRIPT_DIR}/lookout_openwrt"
 if [ -d "$LOOKOUT_SRC" ]; then
-    if ! prompt_yes_no "Install Lookout real-time dashboard on :8080 (with auto ISP detection)?" "y"; then
+    hint "Lookout adds a real-time live traffic & topology dashboard on port :8080."
+    if ! prompt_yes_no "Install Lookout real-time dashboard on :8080?" "y"; then
         INSTALL_LOOKOUT="n"
     fi
 else
     INSTALL_LOOKOUT="n"
     warn "Lookout bundle not found at $LOOKOUT_SRC — skipping Lookout install."
+fi
+
+echo ""
+bold "── Setup Summary ──────────────────────────────────────────────"
+echo "  LAN IP         : ${NEW_LAN_IP}/24  (Hostname: ${HOSTNAME_VAL})"
+echo "  5 GHz Wi-Fi    : ${SSID_5G}  (WPA2/WPA3 Mixed, Ch 149)"
+echo "  2.4 GHz Wi-Fi  : ${SSID_2G}  (${WIFI_2G_ENC}, Ch 11)"
+echo "  Admin Password : $([ "$SET_ADMIN_PASS" = "y" ] && echo "Will be set" || echo "Keep current (unset on fresh flash)")"
+echo "  DHCP Lease     : $([ "$CAFE_DHCP" = "y" ] && echo "Cafe mode (2h lease, 200 IPs: .50-.249)" || echo "Standard home (12h lease, 150 IPs)")"
+echo "  SQM CAKE       : $([ "$ENABLE_SQM" = "y" ] && echo "${DOWN_KBPS} down / ${UP_KBPS} up kbps (Flow Offloading OFF)" || echo "Off (Flow Offloading ON)")"
+echo "  Extras         : AdGuard=${ENABLE_ADGUARD}  Stats=${INSTALL_MON}  Tailscale=${INSTALL_TAILSCALE}  Lookout=${INSTALL_LOOKOUT}"
+echo ""
+if ! prompt_yes_no "Proceed and apply configuration now?" "y"; then
+    echo "Cancelled."
+    exit 0
 fi
 
 # ================================================================
@@ -303,18 +376,34 @@ fi
 uci commit system
 /etc/init.d/system restart
 
-# Hardware & Software Flow Offloading
-uci set firewall.@defaults[0].flow_offloading='1'
-uci set firewall.@defaults[0].flow_offloading_hw='1'
+# Hardware & Software Flow Offloading (disable when SQM is enabled so flows don't bypass CAKE/nlbwmon)
+if [ '${ENABLE_SQM}' = "y" ]; then
+    uci set firewall.@defaults[0].flow_offloading='0'
+    uci set firewall.@defaults[0].flow_offloading_hw='0'
+else
+    uci set firewall.@defaults[0].flow_offloading='1'
+    uci set firewall.@defaults[0].flow_offloading_hw='1'
+fi
 uci commit firewall
 /etc/init.d/firewall restart
 
-# Disable dead-end LAN IPv6 RA/DHCPv6 if ISP is IPv4-only
+# Cafe / High-Turnover DHCP & IPv6 RA settings
+DHCP_CHANGED="0"
+if [ '${CAFE_DHCP}' = "y" ]; then
+    uci set dhcp.lan.start='50'
+    uci set dhcp.lan.limit='200'
+    uci set dhcp.lan.leasetime='2h'
+    DHCP_CHANGED="1"
+fi
 if [ '${ISP_HAS_IPV6}' = "n" ]; then
     uci set dhcp.lan.ra='disabled'
     uci set dhcp.lan.dhcpv6='disabled'
     uci -q delete dhcp.lan.ra_flags || true
+    DHCP_CHANGED="1"
+fi
+if [ "\$DHCP_CHANGED" = "1" ]; then
     uci commit dhcp
+    /etc/init.d/dnsmasq restart || true
     /etc/init.d/odhcpd restart || true
 fi
 
@@ -353,6 +442,23 @@ uci commit wireless
 wifi reload
 EOF
 
+PKGS=""
+if [ "$ENABLE_SQM" = "y" ]; then PKGS="$PKGS sqm-scripts luci-app-sqm"; fi
+if [ "$ENABLE_ADGUARD" = "y" ]; then PKGS="$PKGS adguardhome luci-app-adguardhome"; fi
+if [ "$INSTALL_MON" = "y" ]; then PKGS="$PKGS nlbwmon luci-app-nlbwmon vnstat2 vnstati2 luci-app-vnstat2 luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-thermal collectd-mod-interface collectd-mod-load collectd-mod-wireless iperf3"; fi
+if [ "$INSTALL_TAILSCALE" = "y" ]; then PKGS="$PKGS tailscale luci-app-tailscale-community"; fi
+if [ "$INSTALL_LOOKOUT" = "y" ]; then PKGS="$PKGS lua luci-lib-nixio"; fi
+
+# If skipping Step 2 (offline setup), set root password BEFORE switching LAN IP closes SSH
+if [ -z "$PKGS" ] && [ "$SET_ADMIN_PASS" = "y" ]; then
+    info "Setting router admin (root) password..."
+    run_ssh "sh -s" <<EOF
+set -e
+printf '%s\n%s\n' $(sh_sq "$ROOT_PASS") $(sh_sq "$ROOT_PASS") | passwd root >/dev/null 2>&1
+EOF
+    ok "Router admin password set."
+fi
+
 # Move router LAN IP cleanly before connecting WAN modem
 SUBNET_CIDR=$(subnet_24_cidr "$NEW_LAN_IP")
 if [ "$TARGET_IP" != "$NEW_LAN_IP" ]; then
@@ -365,19 +471,16 @@ fi
 # ================================================================
 # STEP 2: Online Packages (SQM / AdGuard / Stats / Tailscale)
 # ================================================================
-PKGS=""
-if [ "$ENABLE_SQM" = "y" ]; then PKGS="$PKGS sqm-scripts luci-app-sqm"; fi
-if [ "$ENABLE_ADGUARD" = "y" ]; then PKGS="$PKGS adguardhome luci-app-adguardhome"; fi
-if [ "$INSTALL_MON" = "y" ]; then PKGS="$PKGS nlbwmon luci-app-nlbwmon vnstat2 vnstati2 luci-app-vnstat2 luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-thermal collectd-mod-interface collectd-mod-load collectd-mod-wireless iperf3"; fi
-if [ "$INSTALL_TAILSCALE" = "y" ]; then PKGS="$PKGS tailscale luci-app-tailscale-community"; fi
-if [ "$INSTALL_LOOKOUT" = "y" ]; then PKGS="$PKGS lua luci-lib-nixio"; fi
 
 if [ -n "$PKGS" ]; then
     echo ""
-    bold "Step 2: Online Package Setup"
+    section "Step 2" "Online Package Installation (Plug in WAN)"
     echo "  1. Plug the ISP modem/ONT into the router's BLUE WAN port."
-    echo "  2. If your Mac Ethernet hasn't renewed into ${SUBNET_CIDR} yet, unplug & replug Ethernet (or click Renew DHCP Lease)."
-    read -r -p "Press Enter once WAN is plugged in and your Mac has an IP on ${SUBNET_CIDR}..."
+    echo "  2. If your Mac Ethernet hasn't renewed into ${SUBNET_CIDR} yet,"
+    echo "     unplug & replug Ethernet (or click Renew DHCP Lease)."
+    echo ""
+    printf '  Press Enter once WAN is plugged in and Mac is on %s...' "$SUBNET_CIDR" >&2
+    read -r _
 
     info "Waiting for ${NEW_LAN_IP}..."
     for _ in $(seq 1 20); do
@@ -416,7 +519,8 @@ uci set sqm.eth1.download='${DOWN_KBPS}'
 uci set sqm.eth1.upload='${UP_KBPS}'
 uci set sqm.eth1.qdisc='cake'
 uci set sqm.eth1.script='piece_of_cake.qos'
-uci set sqm.eth1.linklayer='none'
+uci set sqm.eth1.linklayer='ethernet'
+uci set sqm.eth1.overhead='44'
 uci set sqm.eth1.enabled='1'
 uci commit sqm
 /etc/init.d/sqm enable
@@ -433,8 +537,16 @@ uci add_list nlbwmon.@nlbwmon[0].local_network='${SUBNET_CIDR}'
 uci commit nlbwmon
 /etc/init.d/nlbwmon enable && /etc/init.d/nlbwmon restart
 /etc/init.d/vnstat enable && /etc/init.d/vnstat start
-/etc/init.d/luci_statistics enable && /etc/init.d/luci_statistics start
-/etc/init.d/collectd enable && /etc/init.d/collectd restart
+
+WAN_DEV=\$(uci -q get network.wan.device || uci -q get network.wan.ifname || echo "wan")
+STAT_IFACES="br-lan \${WAN_DEV}"
+grep -q "wifi-device" /etc/config/wireless 2>/dev/null && STAT_IFACES="\${STAT_IFACES} phy0-ap0 phy1-ap0"
+uci set luci_statistics.collectd_interface.enable='1'
+uci set luci_statistics.collectd_interface.IgnoreSelected='0'
+uci set luci_statistics.collectd_interface.Interfaces="\${STAT_IFACES}"
+uci commit luci_statistics
+/etc/init.d/luci_statistics enable && /etc/init.d/luci_statistics restart
+/etc/init.d/collectd enable
 
 cat << "IPERF_EOF" > /etc/init.d/iperf3
 #!/bin/sh /etc/rc.common
@@ -672,7 +784,7 @@ EOF
 
     if [ "$INSTALL_LOOKOUT" = "y" ]; then
         info "Installing Lookout real-time dashboard on ${NEW_LAN_IP}:8080..."
-        tar -C "$LOOKOUT_SRC" -czf - . | run_ssh "mkdir -p /opt/lookout/data/days /tmp/netdash && tar -xzf - -C /opt/lookout && chmod +x /opt/lookout/www/api/x /opt/lookout/uninstall.sh /opt/lookout/lookout.init"
+        COPYFILE_DISABLE=1 tar --exclude='.DS_Store' --exclude='._*' -C "$LOOKOUT_SRC" -czf - . | run_ssh "mkdir -p /opt/lookout/data/days /tmp/netdash && tar -xzf - -C /opt/lookout && chown -R root:root /opt/lookout && chmod +x /opt/lookout/www/api/x /opt/lookout/uninstall.sh /opt/lookout/lookout.init"
         run_ssh "sh -s" <<EOF
 set -e
 sed -i "s|ND_LAN_IP=[^ ]*|ND_LAN_IP=${NEW_LAN_IP}|g" /opt/lookout/lookout.init
@@ -694,6 +806,14 @@ uci commit uhttpd
 EOF
         info "Lookout dashboard active on http://${NEW_LAN_IP}:8080 (ISP auto-detection enabled)!"
     fi
+    if [ "$SET_ADMIN_PASS" = "y" ]; then
+        info "Setting router admin (root) password..."
+        run_ssh "sh -s" <<EOF
+set -e
+printf '%s\n%s\n' $(sh_sq "$ROOT_PASS") $(sh_sq "$ROOT_PASS") | passwd root >/dev/null 2>&1
+EOF
+        ok "Router admin password set."
+    fi
 fi
 
 echo ""
@@ -701,8 +821,10 @@ printf '\033[1;32m╔═══════════════════�
 printf '\033[1;32m║\033[0m  \033[1marunofhyd · ROUTER READY!\033[0m                                   \033[1;32m║\033[0m\n'
 printf '\033[1;32m╚══════════════════════════════════════════════════════════════╝\033[0m\n'
 echo "  LuCI Web UI   : http://${NEW_LAN_IP}"
+echo "  Admin Login   : root ($([ "$SET_ADMIN_PASS" = "y" ] && echo "password configured" || echo "no password set!"))"
 echo "  5 GHz Wi-Fi   : ${SSID_5G} (Channel 149, HE80)"
 echo "  2.4 GHz Wi-Fi : ${SSID_2G} (Channel 11, HE20)"
+echo "  DHCP Pool     : $([ "$CAFE_DHCP" = "y" ] && echo "Cafe mode (2h leases, 200 IPs)" || echo "Standard home (12h leases)")"
 [ "$ENABLE_SQM" = "y" ]        && echo "  SQM CAKE      : Enabled (${DOWN_KBPS} down / ${UP_KBPS} up kbps)"
 [ "$ENABLE_ADGUARD" = "y" ]    && echo "  AdGuard Home  : http://${NEW_LAN_IP}:3000 (User: ${ADG_USER}, DNS verified on :53)"
 [ "$INSTALL_MON" = "y" ]       && echo "  Monitoring    : Bandwidth Monitor, vnStat, Statistics Graphs, iperf3 :5201"
