@@ -967,7 +967,8 @@ if [ -n "$OFFLINE_GROUPS" ]; then
 
         open_ssh_mux "$NEW_LAN_IP"
 
-        info "Checking WAN internet connectivity..."
+        info "Bringing up WAN interface & checking internet connectivity..."
+        run_ssh "ifup wan >/dev/null 2>&1 || true"
         for _ in $(seq 1 10); do
             if run_ssh "ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1"; then
                 break
@@ -978,6 +979,9 @@ if [ -n "$OFFLINE_GROUPS" ]; then
             err "Router has no WAN internet yet! Core Wi-Fi + LAN setup succeeded; re-run or connect WAN and check Network -> Interfaces."
             exit 1
         fi
+
+        info "Ensuring WAN DNS is set..."
+        run_ssh "printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf"
 
         info "Updating package lists & installing:${PKGS}"
         run_ssh "apk update && apk add ${PKGS}"
