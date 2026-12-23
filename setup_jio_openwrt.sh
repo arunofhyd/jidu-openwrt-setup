@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# arunofhyd · OpenWrt 25.12+ & Lookout Provisioner (JIDU6101 / JIDU6411)
+# arunofhyd · OpenWrt 25.12+ & EasyWRT Provisioner (JIDU6101 / JIDU6411)
 # Run from your Mac/Linux terminal after flashing OpenWrt (via wpfyorg/idu-unlock).
+# Includes offline package bundle for mediatek/filogic 25.12.6 (no WAN internet needed).
 #
 # Usage:
 #   chmod +x setup_jio_openwrt.sh
@@ -141,17 +142,45 @@ run_ssh() {
 
 echo ""
 printf '\033[1;36m╔══════════════════════════════════════════════════════════════╗\033[0m\n'
-printf '\033[1;36m║\033[0m  \033[1marunofhyd · OpenWrt + Lookout Router Setup\033[0m                  \033[1;36m║\033[0m\n'
-printf '\033[1;36m║\033[0m  \033[2mJIDU6101 / JIDU6411 · SQM CAKE · AdGuard · Tailscale\033[0m       \033[1;36m║\033[0m\n'
+printf '\033[1;36m║\033[0m  \033[1marunofhyd · OpenWrt + EasyWRT + Lookout Setup\033[0m               \033[1;36m║\033[0m\n'
+printf '\033[1;36m║\033[0m  \033[2mOffline Ready · SQM CAKE · EasyWRT · AdGuard · Tailscale\033[0m    \033[1;36m║\033[0m\n'
 printf '\033[1;36m╚══════════════════════════════════════════════════════════════╝\033[0m\n'
 echo ""
 echo "Prerequisites:"
 echo "  1. Router is freshly flashed to OpenWrt 25.12+ (via idu-unlock)."
 echo "  2. Plug Mac/PC Ethernet (set to 'Using DHCP') into a YELLOW LAN port."
 echo "  3. Turn Wi-Fi OFF on your Mac during setup so 192.168.x traffic stays on Ethernet."
-echo "  4. Keep the BLUE WAN port unplugged until Step 2 (avoids 192.168.1.1 ISP clash)."
+echo "  4. Keep the BLUE WAN port unplugged during setup — offline APKs are bundled"
+echo "     for JIDU6101/6201/6401/6601/6701 (25.12.6) so NO internet is required!"
 echo ""
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OFFLINE_DIR="${SCRIPT_DIR}/offline_pkgs/mediatek-filogic-25.12.6"
+EASYWRT_CUSTOM_SRC="${SCRIPT_DIR}/easywrt_custom"
+LOOKOUT_SRC="${SCRIPT_DIR}/lookout_openwrt"
+CH_5G="${CH_5G:-149}"
+CH_2G="${CH_2G:-11}"
+
+if [ -n "${PRESET_FILE:-}" ] && [ -f "$PRESET_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$PRESET_FILE"
+    info "Loaded preset: ${PRESET_NAME:-$(basename "$PRESET_FILE")}"
+    TARGET_IP=$(prompt_default "Current router SSH IP" "${TARGET_IP:-192.168.1.1}")
+    NEW_LAN_IP=$(prompt_default "New LAN IP for this router" "${NEW_LAN_IP:-192.168.2.1}")
+    if [ "${SET_ADMIN_PASS:-n}" = "y" ] && [ -z "${ROOT_PASS:-}" ]; then
+        ROOT_PASS=$(prompt_secret "Router admin (root) password (min 8 chars)" 8)
+    fi
+    if [ "${ENABLE_ADGUARD:-n}" = "y" ] && [ -z "${ADG_PASS:-}" ]; then
+        ADG_PASS=$(prompt_secret "AdGuard Home admin password (min 8 chars)" 8)
+    fi
+    if [ "${INSTALL_SSH_KEY:-n}" = "y" ] && [ -z "${PUBKEY_DATA:-}" ]; then
+        for kp in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
+            if [ -f "$kp" ]; then PUBKEY_DATA=$(cat "$kp"); break; fi
+        done
+        [ -n "${PUBKEY_DATA:-}" ] || INSTALL_SSH_KEY="n"
+    fi
+    [ -d "$LOOKOUT_SRC" ] || INSTALL_LOOKOUT="n"
+else
 section "1/5" "Router Connection & Network"
 TARGET_IP=$(prompt_default "Current router SSH IP" "192.168.1.1")
 
@@ -261,7 +290,7 @@ if prompt_yes_no "Does the ISP connection provide native IPv6?" "n"; then
     ISP_HAS_IPV6="y"
 fi
 
-section "4/5" "Speed Control · SQM CAKE (Requires WAN Internet)"
+section "4/5" "Speed Control · SQM CAKE (Offline Ready)"
 ENABLE_SQM="n"
 DOWN_KBPS="180000"
 UP_KBPS="150000"
@@ -276,7 +305,20 @@ if prompt_yes_no "Configure SQM CAKE speed control?" "y"; then
     info "SQM CAKE tuned to ~92% down (${DOWN_KBPS} kbps) / ~88% up (${UP_KBPS} kbps) + overhead 44."
 fi
 
-section "5/5" "Optional Add-ons (Choose No to All for Simple/Cafe Setup)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OFFLINE_DIR="${SCRIPT_DIR}/offline_pkgs/mediatek-filogic-25.12.6"
+EASYWRT_CUSTOM_SRC="${SCRIPT_DIR}/easywrt_custom"
+LOOKOUT_SRC="${SCRIPT_DIR}/lookout_openwrt"
+
+section "5/5" "EasyWRT UI & Optional Add-ons (Offline Ready)"
+ENABLE_EASYWRT="y"
+hint "Installs EasyWRT dashboard theme + Live Lookout-style Topology (RAM history, no background bloat)."
+hint "All standard LuCI pages (SQM, Network, System, Services) stay 100% intact under 'Advanced (LuCI)'."
+if ! prompt_yes_no "Install & configure EasyWRT UI + Live Topology?" "y"; then
+    ENABLE_EASYWRT="n"
+fi
+
+echo ""
 ENABLE_ADGUARD="n"
 ADG_USER="admin"
 ADG_PASS=""
@@ -300,18 +342,17 @@ UPGRADE_TS_BIN="n"
 hint "Tailscale lets you remotely manage this router or route traffic via private VPN."
 if prompt_yes_no "Install Tailscale VPN?" "n"; then
     INSTALL_TAILSCALE="y"
-    if prompt_yes_no "Fetch latest official arm64 Tailscale binary (removes admin warning badge)?" "y"; then
+    hint "Offline bundle includes Tailscale 1.106.4-r2. Optional upgrade only runs if WAN internet is active."
+    if prompt_yes_no "Attempt latest official arm64 Tailscale upgrade (requires WAN)?" "n"; then
         UPGRADE_TS_BIN="y"
     fi
 fi
 
 echo ""
 INSTALL_LOOKOUT="y"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOOKOUT_SRC="${SCRIPT_DIR}/lookout_openwrt"
 if [ -d "$LOOKOUT_SRC" ]; then
-    hint "Lookout adds a real-time live traffic & topology dashboard on port :8080."
-    if ! prompt_yes_no "Install Lookout real-time dashboard on :8080?" "y"; then
+    hint "Lookout adds a standalone full-page traffic, DNS & map dashboard on port :8080."
+    if ! prompt_yes_no "Install standalone Lookout dashboard on :8080?" "y"; then
         INSTALL_LOOKOUT="n"
     fi
 else
@@ -319,15 +360,20 @@ else
     warn "Lookout bundle not found at $LOOKOUT_SRC — skipping Lookout install."
 fi
 
+fi # end interactive vs preset
+
 echo ""
 bold "── Setup Summary ──────────────────────────────────────────────"
 echo "  LAN IP         : ${NEW_LAN_IP}/24  (Hostname: ${HOSTNAME_VAL})"
-echo "  5 GHz Wi-Fi    : ${SSID_5G}  (WPA2/WPA3 Mixed, Ch 149)"
-echo "  2.4 GHz Wi-Fi  : ${SSID_2G}  (${WIFI_2G_ENC}, Ch 11)"
+echo "  5 GHz Wi-Fi    : ${SSID_5G}  (WPA2/WPA3 Mixed, Ch ${CH_5G})"
+echo "  2.4 GHz Wi-Fi  : ${SSID_2G}  (${WIFI_2G_ENC}, Ch ${CH_2G})"
 echo "  Admin Password : $([ "$SET_ADMIN_PASS" = "y" ] && echo "Will be set" || echo "Keep current (unset on fresh flash)")"
 echo "  DHCP Lease     : $([ "$CAFE_DHCP" = "y" ] && echo "Cafe mode (2h lease, 200 IPs: .50-.249)" || echo "Standard home (12h lease, 150 IPs)")"
 echo "  SQM CAKE       : $([ "$ENABLE_SQM" = "y" ] && echo "${DOWN_KBPS} down / ${UP_KBPS} up kbps (Flow Offloading OFF)" || echo "Off (Flow Offloading ON)")"
-echo "  Extras         : AdGuard=${ENABLE_ADGUARD}  Stats=${INSTALL_MON}  Tailscale=${INSTALL_TAILSCALE}  Lookout=${INSTALL_LOOKOUT}"
+echo "  UI / Extras    : EasyWRT=${ENABLE_EASYWRT}  AdGuard=${ENABLE_ADGUARD}  Stats=${INSTALL_MON}  Tailscale=${INSTALL_TAILSCALE}  Lookout=${INSTALL_LOOKOUT}"
+if [ -d "${OFFLINE_DIR}/apks" ]; then
+    echo "  Offline Cache  : Ready (mediatek/filogic 25.12.6 — no internet needed)"
+fi
 echo ""
 if ! prompt_yes_no "Proceed and apply configuration now?" "y"; then
     echo "Cancelled."
@@ -414,10 +460,10 @@ for radio in \$(uci show wireless | grep "=wifi-device" | cut -d. -f2 | cut -d= 
     uci set wireless.\${radio}.country=$(sh_sq "$COUNTRY_CODE")
     uci set wireless.\${radio}.disabled='0'
     if [ "\$band" = "2g" ]; then
-        uci set wireless.\${radio}.channel='11'
+        uci set wireless.\${radio}.channel='${CH_2G}'
         uci set wireless.\${radio}.htmode='HE20'
     elif [ "\$band" = "5g" ]; then
-        uci set wireless.\${radio}.channel='149'
+        uci set wireless.\${radio}.channel='${CH_5G}'
         uci set wireless.\${radio}.htmode='HE80'
     fi
 done
@@ -439,18 +485,40 @@ for iface in \$(uci show wireless | grep "=wifi-iface" | cut -d. -f2 | cut -d= -
     fi
 done
 uci commit wireless
-wifi reload
+# Defer wifi reload until the end so Wi-Fi clients do not drop SSH mid-transfer
 EOF
 
 PKGS=""
-if [ "$ENABLE_SQM" = "y" ]; then PKGS="$PKGS sqm-scripts luci-app-sqm"; fi
-if [ "$ENABLE_ADGUARD" = "y" ]; then PKGS="$PKGS adguardhome luci-app-adguardhome"; fi
-if [ "$INSTALL_MON" = "y" ]; then PKGS="$PKGS nlbwmon luci-app-nlbwmon vnstat2 vnstati2 luci-app-vnstat2 luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-thermal collectd-mod-interface collectd-mod-load collectd-mod-wireless iperf3"; fi
-if [ "$INSTALL_TAILSCALE" = "y" ]; then PKGS="$PKGS tailscale luci-app-tailscale-community"; fi
-if [ "$INSTALL_LOOKOUT" = "y" ]; then PKGS="$PKGS lua luci-lib-nixio"; fi
+OFFLINE_GROUPS=""
+if [ "$ENABLE_SQM" = "y" ]; then
+    PKGS="$PKGS sqm-scripts luci-app-sqm"
+    OFFLINE_GROUPS="$OFFLINE_GROUPS sqm"
+fi
+if [ "$ENABLE_ADGUARD" = "y" ]; then
+    PKGS="$PKGS adguardhome luci-app-adguardhome"
+    OFFLINE_GROUPS="$OFFLINE_GROUPS adguard"
+fi
+if [ "$INSTALL_MON" = "y" ]; then
+    PKGS="$PKGS nlbwmon luci-app-nlbwmon vnstat2 vnstati2 luci-app-vnstat2 luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-thermal collectd-mod-interface collectd-mod-iwinfo collectd-mod-load collectd-mod-network collectd-mod-rrdtool collectd-mod-wireless iperf3"
+    OFFLINE_GROUPS="$OFFLINE_GROUPS mon"
+fi
+if [ "$INSTALL_TAILSCALE" = "y" ]; then
+    PKGS="$PKGS tailscale luci-app-tailscale-community"
+    OFFLINE_GROUPS="$OFFLINE_GROUPS tailscale"
+fi
+if [ "$INSTALL_LOOKOUT" = "y" ]; then
+    PKGS="$PKGS lua luci-lib-nixio"
+    OFFLINE_GROUPS="$OFFLINE_GROUPS lookout"
+fi
+if [ "$ENABLE_EASYWRT" = "y" ]; then
+    PKGS="$PKGS lua luci-lib-jsonc"
+    OFFLINE_GROUPS="$OFFLINE_GROUPS easywrt"
+fi
 
-# If skipping Step 2 (offline setup), set root password BEFORE switching LAN IP closes SSH
-if [ -z "$PKGS" ] && [ "$SET_ADMIN_PASS" = "y" ]; then
+SUBNET_CIDR=$(subnet_24_cidr "$NEW_LAN_IP")
+
+# Always set root password BEFORE switching LAN IP or closing SSH
+if [ "$SET_ADMIN_PASS" = "y" ]; then
     info "Setting router admin (root) password..."
     run_ssh "sh -s" <<EOF
 set -e
@@ -459,53 +527,21 @@ EOF
     ok "Router admin password set."
 fi
 
-# Move router LAN IP cleanly before connecting WAN modem
-SUBNET_CIDR=$(subnet_24_cidr "$NEW_LAN_IP")
-if [ "$TARGET_IP" != "$NEW_LAN_IP" ]; then
-    info "Switching router LAN IP from ${TARGET_IP} -> ${NEW_LAN_IP}/24 (with netmask 255.255.255.0)..."
-    run_ssh "uci set network.lan.ipaddr='${NEW_LAN_IP}/24' && uci set network.lan.netmask='255.255.255.0' && uci commit network && (sleep 1 && /etc/init.d/network restart) >/dev/null 2>&1 &" || true
-    cleanup_ssh
-    sleep 3
-fi
-
-# ================================================================
-# STEP 2: Online Packages (SQM / AdGuard / Stats / Tailscale)
-# ================================================================
-
-if [ -n "$PKGS" ]; then
-    echo ""
-    section "Step 2" "Online Package Installation (Plug in WAN)"
-    echo "  1. Plug the ISP modem/ONT into the router's BLUE WAN port."
-    echo "  2. If your Mac Ethernet hasn't renewed into ${SUBNET_CIDR} yet,"
-    echo "     unplug & replug Ethernet (or click Renew DHCP Lease)."
-    echo ""
-    printf '  Press Enter once WAN is plugged in and Mac is on %s...' "$SUBNET_CIDR" >&2
-    read -r _
-
-    info "Waiting for ${NEW_LAN_IP}..."
-    for _ in $(seq 1 20); do
-        if ping -c 1 -W 1 "$NEW_LAN_IP" >/dev/null 2>&1; then
-            break
-        fi
-        sleep 1
-    done
-
-    open_ssh_mux "$NEW_LAN_IP"
-
-    info "Checking WAN internet connectivity..."
-    for _ in $(seq 1 10); do
-        if run_ssh "ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1"; then
-            break
-        fi
+apply_network_and_wifi() {
+    if [ "$TARGET_IP" != "$NEW_LAN_IP" ]; then
+        info "Applying Wi-Fi changes and switching LAN IP from ${TARGET_IP} -> ${NEW_LAN_IP}/24 (255.255.255.0)..."
+        run_ssh "uci set network.lan.ipaddr='${NEW_LAN_IP}/24' && uci set network.lan.netmask='255.255.255.0' && uci commit network && (sleep 1 && wifi reload && /etc/init.d/network restart && sleep 2 && /etc/init.d/dnsmasq restart) >/dev/null 2>&1 &" || true
+        cleanup_ssh
+        sleep 3
+    else
+        info "Applying Wi-Fi changes..."
+        run_ssh "(sleep 1 && wifi reload && /etc/init.d/dnsmasq restart) >/dev/null 2>&1 &" || true
+        cleanup_ssh
         sleep 2
-    done
-    if ! run_ssh "ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1"; then
-        err "Router has no WAN internet yet! Core Wi-Fi + LAN setup succeeded; re-run or connect WAN and check Network -> Interfaces."
-        exit 1
     fi
+}
 
-    info "Updating package lists & installing:${PKGS}"
-    run_ssh "apk update && apk add ${PKGS}"
+configure_selected_features() {
 
     if [ "$ENABLE_SQM" = "y" ]; then
         info "Configuring SQM CAKE..."
@@ -524,12 +560,12 @@ uci set sqm.eth1.overhead='44'
 uci set sqm.eth1.enabled='1'
 uci commit sqm
 /etc/init.d/sqm enable
-/etc/init.d/sqm restart
+/etc/init.d/sqm restart || true
 EOF
     fi
 
     if [ "$INSTALL_MON" = "y" ]; then
-        info "Configuring nlbwmon, vnstat2, collectd, and iperf3 auto-start..."
+        info "Configuring nlbwmon, vnstat2, collectd (RAM RRDs), and iperf3 auto-start..."
         run_ssh "sh -s" <<EOF
 set -e
 uci -q delete nlbwmon.@nlbwmon[0].local_network || true
@@ -541,9 +577,17 @@ uci commit nlbwmon
 WAN_DEV=\$(uci -q get network.wan.device || uci -q get network.wan.ifname || echo "wan")
 STAT_IFACES="br-lan \${WAN_DEV}"
 grep -q "wifi-device" /etc/config/wireless 2>/dev/null && STAT_IFACES="\${STAT_IFACES} phy0-ap0 phy1-ap0"
+uci set luci_statistics.collectd.Interval='30'
+uci set luci_statistics.collectd_rrdtool.enable='1'
+uci set luci_statistics.collectd_rrdtool.DataDir='/tmp/rrd'
+uci set luci_statistics.collectd_rrdtool.backup='0'
 uci set luci_statistics.collectd_interface.enable='1'
 uci set luci_statistics.collectd_interface.IgnoreSelected='0'
 uci set luci_statistics.collectd_interface.Interfaces="\${STAT_IFACES}"
+uci set luci_statistics.collectd_iwinfo.enable='1'
+uci set luci_statistics.collectd_cpu.enable='1'
+uci set luci_statistics.collectd_memory.enable='1'
+uci set luci_statistics.collectd_load.enable='1'
 uci commit luci_statistics
 /etc/init.d/luci_statistics enable && /etc/init.d/luci_statistics restart
 /etc/init.d/collectd enable
@@ -706,16 +750,20 @@ uci commit dhcp
 sleep 1
 /etc/init.d/adguardhome restart
 sleep 3
-nslookup google.com '${NEW_LAN_IP}' >/dev/null
+nslookup localhost 127.0.0.1 >/dev/null
+if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
+    nslookup google.com 127.0.0.1 >/dev/null || true
+fi
 EOF
-        info "AdGuard Home verified active on ${NEW_LAN_IP}:53 with DHCP Option 6=${NEW_LAN_IP}!"
+        info "AdGuard Home verified active on :53 with DHCP Option 6=${NEW_LAN_IP}!"
     fi
 
     if [ "$INSTALL_TAILSCALE" = "y" ]; then
         info "Configuring Tailscale..."
         if [ "$UPGRADE_TS_BIN" = "y" ]; then
-            info "Fetching latest official arm64 Tailscale binary..."
-            run_ssh "sh -s" <<'EOF'
+            if run_ssh "ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1"; then
+                info "Fetching latest official arm64 Tailscale binary..."
+                run_ssh "sh -s" <<'EOF'
 set -e
 ARCH=$(uname -m)
 if [ "$ARCH" = "aarch64" ]; then
@@ -735,6 +783,9 @@ if [ "$ARCH" = "aarch64" ]; then
     fi
 fi
 EOF
+            else
+                info "Router is offline — keeping bundled Tailscale package (v1.106.4-r2)."
+            fi
         fi
 
         run_ssh "sh -s" <<'EOF'
@@ -780,7 +831,65 @@ uci commit firewall
 EOF
     fi
 
-    run_ssh "/etc/init.d/rpcd reload"
+    if [ "$ENABLE_EASYWRT" = "y" ]; then
+        info "Configuring EasyWRT UI + Live Topology (RAM storage, bloated schedules off)..."
+        if [ -d "$EASYWRT_CUSTOM_SRC" ]; then
+            COPYFILE_DISABLE=1 tar --exclude='.DS_Store' --exclude='._*' -C "$EASYWRT_CUSTOM_SRC" -czf - . | run_ssh "tar -xzf - -C / && chmod +x /www/cgi-bin/ew-topo"
+        fi
+        if [ -f "${LOOKOUT_SRC}/www/icons.js" ]; then
+            run_ssh "mkdir -p /www/luci-static/easywrt && cat > /www/luci-static/easywrt/lookout-icons.js" < "${LOOKOUT_SRC}/www/icons.js"
+        fi
+
+        ADG_LINK_JSON=""
+        if [ "$ENABLE_ADGUARD" = "y" ]; then
+            ADG_LINK_JSON=$(python3 -c '
+import json, sys
+print(json.dumps({"user": sys.argv[1], "password": sys.argv[2], "host": "127.0.0.1", "port": 3000}))
+' "$ADG_USER" "$ADG_PASS")
+        fi
+
+        run_ssh "sh -s" <<EOF
+set -e
+if [ -x /etc/uci-defaults/99-easywrt ]; then
+    sh /etc/uci-defaults/99-easywrt >/dev/null 2>&1 || true
+    rm -f /etc/uci-defaults/99-easywrt
+fi
+
+uci set luci.themes.EasyWRT='/luci-static/easywrt'
+uci set luci.main.mediaurlbase='/luci-static/easywrt'
+uci set luci.main.easywrt_previous='/luci-static/bootstrap'
+uci commit luci
+
+for svc in easywrt-aps easywrt-cloud; do
+    if [ -x "/etc/init.d/\${svc}" ]; then
+        "/etc/init.d/\${svc}" stop >/dev/null 2>&1 || true
+        "/etc/init.d/\${svc}" disable >/dev/null 2>&1 || true
+    fi
+done
+[ -f /etc/config/cortex-chanai ] && { uci set cortex-chanai.settings.enabled='0'; uci commit cortex-chanai; }
+[ -f /etc/config/cortex-latency ] && { uci set cortex-latency.settings.enabled='0'; uci commit cortex-latency; }
+[ -f /etc/config/cortex-speedtest ] && { uci set cortex-speedtest.schedule.enabled='0'; uci commit cortex-speedtest; }
+
+mkdir -p /etc/cortex && chmod 700 /etc/cortex
+printf '1' > /etc/cortex/isp-enabled && chmod 600 /etc/cortex/isp-enabled
+
+mkdir -p /etc/easywrt-activity && chmod 700 /etc/easywrt-activity
+RAND_UUID=\$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "00000000-0000-4000-8000-000000000001")
+printf '{ "mode": "ram", "key": "%s" }\n' "\$RAND_UUID" > /etc/easywrt-activity/storage.json
+chmod 600 /etc/easywrt-activity/storage.json
+
+if [ -n $(sh_sq "$ADG_LINK_JSON") ]; then
+    mkdir -p /etc/easywrt-protection && chmod 700 /etc/easywrt-protection
+    printf '%s\n' $(sh_sq "$ADG_LINK_JSON") > /etc/easywrt-protection/access.json
+    chmod 600 /etc/easywrt-protection/access.json
+fi
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
+/etc/init.d/uhttpd reload >/dev/null 2>&1 || true
+EOF
+    fi
+
+    run_ssh "/etc/init.d/rpcd restart"
 
     if [ "$INSTALL_LOOKOUT" = "y" ]; then
         info "Installing Lookout real-time dashboard on ${NEW_LAN_IP}:8080..."
@@ -806,33 +915,115 @@ uci commit uhttpd
 EOF
         info "Lookout dashboard active on http://${NEW_LAN_IP}:8080 (ISP auto-detection enabled)!"
     fi
-    if [ "$SET_ADMIN_PASS" = "y" ]; then
-        info "Setting router admin (root) password..."
-        run_ssh "sh -s" <<EOF
-set -e
-printf '%s\n%s\n' $(sh_sq "$ROOT_PASS") $(sh_sq "$ROOT_PASS") | passwd root >/dev/null 2>&1
-EOF
-        ok "Router admin password set."
+}
+
+INSTALL_MODE="none"
+if [ -n "$OFFLINE_GROUPS" ]; then
+    REL_INFO=$(run_ssh ". /etc/openwrt_release 2>/dev/null || true; printf '%s|%s|%s' \"\${DISTRIB_TARGET:-}\" \"\${DISTRIB_RELEASE:-}\" \"\${DISTRIB_ARCH:-}\"")
+    IFS='|' read -r ROUTER_TARGET ROUTER_RELEASE ROUTER_ARCH <<< "$REL_INFO"
+
+    if [ -d "${OFFLINE_DIR}/apks" ] && [ -d "${OFFLINE_DIR}/groups" ] && [ "$ROUTER_TARGET" = "mediatek/filogic" ] && [ "$ROUTER_RELEASE" = "25.12.6" ]; then
+        INSTALL_MODE="offline"
+        ok "Offline bundle matched (${ROUTER_TARGET} / ${ROUTER_RELEASE}) — no internet required!"
+
+        STAGE_LIST="/tmp/openwrt_offline_list_$$.txt"
+        : > "$STAGE_LIST"
+        for grp in $OFFLINE_GROUPS; do
+            if [ -f "${OFFLINE_DIR}/groups/${grp}.list" ]; then
+                cat "${OFFLINE_DIR}/groups/${grp}.list" >> "$STAGE_LIST"
+            fi
+        done
+        sort -u -o "$STAGE_LIST" "$STAGE_LIST"
+        APK_COUNT=$(wc -l < "$STAGE_LIST" | tr -d ' ')
+
+        info "Streaming ${APK_COUNT} offline packages (${OFFLINE_GROUPS# }) to router and installing..."
+        COPYFILE_DISABLE=1 tar -C "${OFFLINE_DIR}/apks" -T "$STAGE_LIST" -czf - | run_ssh "rm -rf /tmp/offline_apks && mkdir -p /tmp/offline_apks && tar -xzf - -C /tmp/offline_apks"
+        rm -f "$STAGE_LIST"
+
+        run_ssh "apk --no-network --allow-untrusted --force-non-repository --repositories-file /dev/null add /tmp/offline_apks/*.apk && rm -rf /tmp/offline_apks"
+        configure_selected_features
+        apply_network_and_wifi
+    else
+        INSTALL_MODE="online"
+        warn "Router target is ${ROUTER_TARGET:-unknown} (${ROUTER_RELEASE:-unknown}); offline bundle supports mediatek/filogic 25.12.6. Falling back to WAN online install."
+        apply_network_and_wifi
+
+        echo ""
+        section "Step 2" "Online Package Installation (Plug in WAN)"
+        echo "  1. Plug the ISP modem/ONT into the router's BLUE WAN port."
+        echo "  2. If your Mac Ethernet hasn't renewed into ${SUBNET_CIDR} yet,"
+        echo "     unplug & replug Ethernet (or click Renew DHCP Lease)."
+        echo ""
+        printf '  Press Enter once WAN is plugged in and Mac is on %s...' "$SUBNET_CIDR" >&2
+        read -r _
+
+        info "Waiting for ${NEW_LAN_IP}..."
+        for _ in $(seq 1 20); do
+            if ping -c 1 -W 1 "$NEW_LAN_IP" >/dev/null 2>&1; then
+                break
+            fi
+            sleep 1
+        done
+
+        open_ssh_mux "$NEW_LAN_IP"
+
+        info "Checking WAN internet connectivity..."
+        for _ in $(seq 1 10); do
+            if run_ssh "ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1"; then
+                break
+            fi
+            sleep 2
+        done
+        if ! run_ssh "ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1"; then
+            err "Router has no WAN internet yet! Core Wi-Fi + LAN setup succeeded; re-run or connect WAN and check Network -> Interfaces."
+            exit 1
+        fi
+
+        info "Updating package lists & installing:${PKGS}"
+        run_ssh "apk update && apk add ${PKGS}"
+
+        if [ "$ENABLE_EASYWRT" = "y" ]; then
+            info "Installing EasyWRT package..."
+            if [ -f "${OFFLINE_DIR}/apks/luci-theme-easywrt-1.1.0-r17.apk" ]; then
+                run_ssh "cat > /tmp/easywrt.apk" < "${OFFLINE_DIR}/apks/luci-theme-easywrt-1.1.0-r17.apk"
+            else
+                run_ssh "wget -q -O /tmp/easywrt.apk 'https://github.com/wpfyorg/EasyWRT/releases/download/v1.1.0-r17/luci-theme-easywrt-1.1.0-r17.apk'"
+            fi
+            run_ssh "apk --no-network --allow-untrusted --force-non-repository --repositories-file /dev/null add /tmp/easywrt.apk && rm -f /tmp/easywrt.apk"
+        fi
+
+        configure_selected_features
     fi
+else
+    apply_network_and_wifi
 fi
 
 echo ""
 printf '\033[1;32m╔══════════════════════════════════════════════════════════════╗\033[0m\n'
 printf '\033[1;32m║\033[0m  \033[1marunofhyd · ROUTER READY!\033[0m                                   \033[1;32m║\033[0m\n'
 printf '\033[1;32m╚══════════════════════════════════════════════════════════════╝\033[0m\n'
-echo "  LuCI Web UI   : http://${NEW_LAN_IP}"
-echo "  Admin Login   : root ($([ "$SET_ADMIN_PASS" = "y" ] && echo "password configured" || echo "no password set!"))"
-echo "  5 GHz Wi-Fi   : ${SSID_5G} (Channel 149, HE80)"
-echo "  2.4 GHz Wi-Fi : ${SSID_2G} (Channel 11, HE20)"
+if [ "$ENABLE_EASYWRT" = "y" ]; then
+    echo "  Dashboard UI  : http://${NEW_LAN_IP} (EasyWRT + Advanced LuCI)"
+else
+    echo "  LuCI Web UI   : http://${NEW_LAN_IP}"
+fi
+echo "  Admin Login   : root ($([ "$SET_ADMIN_PASS" = "y" ] && echo "Password: ${ROOT_PASS}" || echo "no password set!"))"
+echo "  5 GHz Wi-Fi   : ${SSID_5G}  |  Password: ${WIFI_PASS_5G}  (Ch ${CH_5G}, HE80)"
+echo "  2.4 GHz Wi-Fi : ${SSID_2G}  |  Password: ${WIFI_PASS_2G}  (Ch ${CH_2G}, HE20)"
 echo "  DHCP Pool     : $([ "$CAFE_DHCP" = "y" ] && echo "Cafe mode (2h leases, 200 IPs)" || echo "Standard home (12h leases)")"
 [ "$ENABLE_SQM" = "y" ]        && echo "  SQM CAKE      : Enabled (${DOWN_KBPS} down / ${UP_KBPS} up kbps)"
-[ "$ENABLE_ADGUARD" = "y" ]    && echo "  AdGuard Home  : http://${NEW_LAN_IP}:3000 (User: ${ADG_USER}, DNS verified on :53)"
+[ "$ENABLE_ADGUARD" = "y" ]    && echo "  AdGuard Home  : http://${NEW_LAN_IP}:3000  (${ADG_USER} / ${ADG_PASS}, DNS verified on :53)"
 [ "$INSTALL_MON" = "y" ]       && echo "  Monitoring    : Bandwidth Monitor, vnStat, Statistics Graphs, iperf3 :5201"
 [ "$INSTALL_LOOKOUT" = "y" ]   && echo "  Lookout UI    : http://${NEW_LAN_IP}:8080 (auto ISP detection, no key)"
 if [ "$INSTALL_TAILSCALE" = "y" ]; then
     echo ""
     echo "  To link Tailscale, SSH into root@${NEW_LAN_IP} and run:"
     echo "    tailscale up --advertise-routes=${SUBNET_CIDR} --advertise-exit-node --accept-dns=false"
+fi
+if [ "$INSTALL_MODE" = "offline" ]; then
+    echo ""
+    echo "  Offline setup complete! Plug your ISP modem into the BLUE WAN port whenever ready,"
+    echo "  then reconnect Ethernet or join ${SSID_5G} and open http://${NEW_LAN_IP}"
 fi
 echo "  Support       : arunthomashyd@gmail.com"
 echo ""
